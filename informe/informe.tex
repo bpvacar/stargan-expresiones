@@ -1,0 +1,530 @@
+\documentclass[12pt,a4paper]{article}
+
+% --- Paquetes ---
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[backend=biber,style=numeric,sorting=none]{biblatex}
+\addbibresource{referencias.bib}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    citecolor=blue,
+    urlcolor=blue,
+}
+
+% ============================================================
+\begin{document}
+
+% --- Portada ---
+\begin{titlepage}
+\centering
+\vspace*{2cm}
+{\Large Universidad San Francisco de Quito (USFQ)\par}
+\vspace{0.5cm}
+{\large Departamento de Ingenier\'ia en Ciencias de la Computaci\'on\par}
+\vspace{2cm}
+{\LARGE\bfseries StarGAN: Traducci\'on Multi-Dominio de\\Expresiones Faciales\par}
+\vspace{1.5cm}
+{\large Proyecto Final -- Redes Neuronales\par}
+\vspace{2cm}
+{\Large Benjam\'in Vaca\par}
+\vspace{2cm}
+{\large Abril 2025\par}
+\vfill
+\end{titlepage}
+
+% --- Resumen ---
+\begin{abstract}
+Este trabajo presenta una implementaci\'on completa de StarGAN para la traducci\'on
+multi-dominio de atributos faciales. Utilizando el dataset CelebA con cinco atributos
+seleccionados (Smiling, Mouth\_Slightly\_Open, Narrow\_Eyes, Arched\_Eyebrows y
+High\_Cheekbones), se entren\'o un modelo compuesto por un generador de 8.4M
+par\'ametros con arquitectura encoder-residual-decoder y un discriminador PatchGAN de
+11.2M par\'ametros con clasificador auxiliar de dominio. El entrenamiento se realiz\'o
+durante 50{,}000 iteraciones en un Apple M4 Pro utilizando el backend MPS de PyTorch,
+con un tiempo total de 2.82 horas. Se emplearon p\'erdidas WGAN-GP para estabilidad
+adversarial, clasificaci\'on binaria cruzada para control de dominio y reconstrucci\'on
+L1 para preservaci\'on de identidad. El modelo alcanz\'o un FID de 44.17, demostrando
+capacidad para generar traducciones faciales realistas. Adicionalmente, se desarroll\'o
+una demo en tiempo real con webcam utilizando MediaPipe para detecci\'on facial.
+\end{abstract}
+
+\newpage
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{Introducci\'on}
+\label{sec:intro}
+
+Las Redes Generativas Adversariales (GANs) \cite{goodfellow2014generative} han
+revolucionado el campo de la generaci\'on de im\'agenes desde su introducci\'on en 2014.
+El marco adversarial, donde un generador $G$ y un discriminador $D$ compiten en un
+juego minimax, ha demostrado ser capaz de producir im\'agenes de alta calidad
+indistinguibles de las reales.
+
+Un \'area particularmente activa es la \textbf{traducci\'on de imagen a imagen}
+(\textit{image-to-image translation}), donde el objetivo es aprender un mapeo entre
+dominios visuales. Trabajos como Pix2Pix \cite{isola2017pix2pix} demostraron la
+viabilidad de este enfoque con pares de entrenamiento supervisados. Sin embargo, un
+desaf\'io fundamental surge cuando se desea realizar traducciones entre m\'ultiples
+dominios simult\'aneamente.
+
+Los enfoques tradicionales requieren entrenar modelos independientes para cada par de
+dominios, resultando en $k(k-1)$ generadores para $k$ dominios. Esto es
+computacionalmente prohibitivo y no permite compartir representaciones entre dominios
+relacionados.
+
+\textbf{StarGAN} \cite{choi2018stargan} aborda este problema utilizando un \'unico
+generador y un \'unico discriminador capaces de manejar m\'ultiples dominios
+simult\'aneamente. El generador recibe como entrada la imagen original junto con el
+dominio objetivo, permitiendo traducciones flexibles entre cualquier par de dominios
+con un solo modelo.
+
+En este proyecto, implementamos StarGAN desde cero en PyTorch para la traducci\'on de
+atributos faciales utilizando el dataset CelebA \cite{liu2015faceattributes}. El
+sistema permite modificar cinco atributos faciales (sonrisa, boca abierta, ojos
+entrecerrados, cejas arqueadas y p\'omulos prominentes) y cuenta con una demo en
+tiempo real mediante webcam.
+
+% ============================================================
+\section{Marco Te\'orico}
+\label{sec:marco}
+
+\subsection{Redes Generativas Adversariales (GANs)}
+
+Las GANs \cite{goodfellow2014generative} definen un juego minimax entre dos redes:
+
+\begin{equation}
+\min_G \max_D \; \mathbb{E}_{x \sim p_{data}}[\log D(x)] + \mathbb{E}_{z \sim p_z}[\log(1 - D(G(z)))]
+\label{eq:gan}
+\end{equation}
+
+donde $G$ genera im\'agenes a partir de ruido $z$ y $D$ distingue entre im\'agenes
+reales y generadas.
+
+\subsection{Wasserstein GAN con Penalizaci\'on de Gradiente (WGAN-GP)}
+
+La formulaci\'on original de las GANs sufre de problemas de estabilidad durante el
+entrenamiento, incluyendo colapso de modos y desvanecimiento de gradientes. WGAN
+\cite{arjovsky2017wasserstein} propone utilizar la distancia de Wasserstein como
+funci\'on objetivo:
+
+\begin{equation}
+\min_G \max_{D \in \mathcal{D}} \; \mathbb{E}_{x \sim p_{data}}[D(x)] - \mathbb{E}_{z \sim p_z}[D(G(z))]
+\label{eq:wgan}
+\end{equation}
+
+donde $\mathcal{D}$ es el conjunto de funciones 1-Lipschitz. WGAN-GP
+\cite{gulrajani2017improved} reemplaza el recorte de pesos por una penalizaci\'on de
+gradiente suave:
+
+\begin{equation}
+\mathcal{L}_{gp} = \mathbb{E}_{\hat{x}}[(\|\nabla_{\hat{x}} D(\hat{x})\|_2 - 1)^2]
+\label{eq:gp}
+\end{equation}
+
+donde $\hat{x}$ son puntos interpolados entre muestras reales y generadas.
+
+\subsection{GANs Condicionales y Traducci\'on Multi-Dominio}
+
+Las GANs condicionales extienden el marco original condicionando tanto al generador
+como al discriminador con informaci\'on auxiliar (etiquetas de clase, texto, etc.).
+En el contexto de traducci\'on multi-dominio, el condicionamiento se realiza mediante
+etiquetas de dominio que especifican los atributos deseados en la imagen de salida.
+
+\subsection{Arquitectura StarGAN}
+
+StarGAN \cite{choi2018stargan} propone una soluci\'on elegante al problema
+multi-dominio mediante:
+
+\begin{enumerate}
+    \item \textbf{Generador \'unico}: Recibe la imagen de entrada $x$ y el vector de
+    dominio objetivo $c$ como entrada, produciendo la imagen traducida $G(x, c)$.
+    \item \textbf{Discriminador dual}: Produce tanto una predicci\'on real/falso
+    (PatchGAN) como una clasificaci\'on de dominio.
+    \item \textbf{P\'erdida de reconstrucci\'on}: Asegura preservaci\'on de contenido
+    mediante ciclo $\|x - G(G(x, c'), c_{orig})\|_1$.
+\end{enumerate}
+
+Esta arquitectura reduce la complejidad de $O(k^2)$ modelos a $O(1)$, compartiendo
+par\'ametros entre todos los dominios.
+
+% ============================================================
+\section{Metodolog\'ia}
+\label{sec:metodo}
+
+\subsection{Dataset}
+
+Se utiliz\'o el dataset \textbf{CelebA} \cite{liu2015faceattributes}, que contiene
+202{,}599 im\'agenes de rostros de celebridades con 40 atributos binarios anotados.
+Para este proyecto se seleccionaron cinco atributos relevantes para expresiones
+faciales:
+
+\begin{enumerate}
+    \item \textbf{Smiling}: Presencia de sonrisa
+    \item \textbf{Mouth\_Slightly\_Open}: Boca ligeramente abierta
+    \item \textbf{Narrow\_Eyes}: Ojos entrecerrados
+    \item \textbf{Arched\_Eyebrows}: Cejas arqueadas
+    \item \textbf{High\_Cheekbones}: P\'omulos prominentes
+\end{enumerate}
+
+Las im\'agenes se preprocesaron mediante un recorte central de $178 \times 178$
+p\'ixeles seguido de un redimensionamiento a $128 \times 128$ p\'ixeles. Se aplic\'o
+normalizaci\'on al rango $[-1, 1]$ y volteo horizontal aleatorio como aumentaci\'on de
+datos durante el entrenamiento.
+
+\subsection{Arquitectura del Generador}
+
+El generador sigue una arquitectura \textbf{encoder-residual-decoder} con 8.4M
+par\'ametros (Tabla~\ref{tab:gen}):
+
+\begin{table}[H]
+\centering
+\caption{Arquitectura del Generador (8.4M par\'ametros).}
+\label{tab:gen}
+\begin{tabular}{llll}
+\toprule
+\textbf{Etapa} & \textbf{Capas} & \textbf{Dimensiones} & \textbf{Resoluci\'on} \\
+\midrule
+Entrada & -- & $3 + 5 = 8$ canales & $128 \times 128$ \\
+Encoder & Conv $7 \times 7$, IN, ReLU & 64 canales & $128 \times 128$ \\
+        & Conv $4 \times 4$ stride 2, IN, ReLU & 128 canales & $64 \times 64$ \\
+        & Conv $4 \times 4$ stride 2, IN, ReLU & 256 canales & $32 \times 32$ \\
+Bottleneck & $6 \times$ ResBlock (Conv $3\times3$, IN, ReLU) & 256 canales & $32 \times 32$ \\
+Decoder & ConvTranspose $4 \times 4$ stride 2, IN, ReLU & 128 canales & $64 \times 64$ \\
+        & ConvTranspose $4 \times 4$ stride 2, IN, ReLU & 64 canales & $128 \times 128$ \\
+Salida  & Conv $7 \times 7$, Tanh & 3 canales & $128 \times 128$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La entrada al generador es la concatenaci\'on de la imagen ($3$ canales) con el vector
+de dominio objetivo replicado espacialmente ($c_{dim} = 5$ canales), resultando en $8$
+canales de entrada. Se utiliza \textbf{Instance Normalization} (IN) en lugar de Batch
+Normalization, ya que IN es m\'as adecuado para tareas de transferencia de estilo donde
+cada imagen debe procesarse independientemente.
+
+\subsection{Arquitectura del Discriminador}
+
+El discriminador es un \textbf{PatchGAN} con clasificador auxiliar de dominio, con
+11.2M par\'ametros (Tabla~\ref{tab:disc}):
+
+\begin{table}[H]
+\centering
+\caption{Arquitectura del Discriminador (11.2M par\'ametros).}
+\label{tab:disc}
+\begin{tabular}{llll}
+\toprule
+\textbf{Etapa} & \textbf{Capas} & \textbf{Dimensiones} & \textbf{Resoluci\'on} \\
+\midrule
+Entrada & -- & 3 canales & $128 \times 128$ \\
+Backbone & Conv $4 \times 4$ stride 2, LReLU & 64 & $64 \times 64$ \\
+         & Conv $4 \times 4$ stride 2, LReLU & 128 & $32 \times 32$ \\
+         & Conv $4 \times 4$ stride 2, LReLU & 256 & $16 \times 16$ \\
+         & Conv $4 \times 4$ stride 2, LReLU & 512 & $8 \times 8$ \\
+         & Conv $4 \times 4$ stride 2, LReLU & 1024 & $4 \times 4$ \\
+Source Head & Conv $3 \times 3$ & 1 & $4 \times 4$ \\
+Domain Head & Conv $4 \times 4$ & $c_{dim} = 5$ & $1 \times 1$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El \textbf{Source Head} produce un mapa de $4 \times 4$ logits (PatchGAN), evaluando
+la autenticidad de parches locales. El \textbf{Domain Head} clasifica los $c_{dim}$
+atributos binarios de la imagen.
+
+\subsection{Funciones de P\'erdida}
+
+El entrenamiento utiliza tres componentes de p\'erdida:
+
+\subsubsection{P\'erdida Adversarial (WGAN-GP)}
+
+Para el discriminador:
+\begin{equation}
+\mathcal{L}_{adv}^D = -\mathbb{E}_x[D_{src}(x)] + \mathbb{E}_{x,c}[D_{src}(G(x,c))] + \lambda_{gp} \cdot \mathcal{L}_{gp}
+\end{equation}
+
+Para el generador:
+\begin{equation}
+\mathcal{L}_{adv}^G = -\mathbb{E}_{x,c}[D_{src}(G(x,c))]
+\end{equation}
+
+\subsubsection{P\'erdida de Clasificaci\'on}
+
+El discriminador aprende a clasificar atributos de im\'agenes reales:
+\begin{equation}
+\mathcal{L}_{cls}^D = \mathbb{E}_{x,c'}[-c' \log D_{cls}(x) - (1-c') \log(1 - D_{cls}(x))]
+\end{equation}
+
+El generador busca que las im\'agenes generadas sean clasificadas con el dominio
+objetivo:
+\begin{equation}
+\mathcal{L}_{cls}^G = \mathbb{E}_{x,c}[-c \log D_{cls}(G(x,c)) - (1-c) \log(1 - D_{cls}(G(x,c)))]
+\end{equation}
+
+\subsubsection{P\'erdida de Reconstrucci\'on}
+
+Para preservar el contenido no relacionado con los atributos:
+\begin{equation}
+\mathcal{L}_{rec} = \mathbb{E}_{x,c,c'}[\|x - G(G(x,c), c')\|_1]
+\end{equation}
+
+donde $c'$ son las etiquetas originales del dominio.
+
+\subsubsection{P\'erdidas Totales}
+
+\begin{align}
+\mathcal{L}_D &= \mathcal{L}_{adv}^D + \lambda_{cls} \cdot \mathcal{L}_{cls}^D \\
+\mathcal{L}_G &= \mathcal{L}_{adv}^G + \lambda_{cls} \cdot \mathcal{L}_{cls}^G + \lambda_{rec} \cdot \mathcal{L}_{rec}
+\end{align}
+
+\subsection{Entrenamiento}
+
+Los hiperpar\'ametros de entrenamiento se detallan en la Tabla~\ref{tab:hparams}:
+
+\begin{table}[H]
+\centering
+\caption{Hiperpar\'ametros de entrenamiento.}
+\label{tab:hparams}
+\begin{tabular}{ll}
+\toprule
+\textbf{Par\'ametro} & \textbf{Valor} \\
+\midrule
+Iteraciones totales & 50{,}000 \\
+Tama\~no de batch & 8 \\
+Tasa de aprendizaje & $1 \times 10^{-4}$ \\
+Optimizador & Adam ($\beta_1 = 0.5$, $\beta_2 = 0.999$) \\
+$n_{critic}$ & 5 (actualizaciones de $D$ por cada $G$) \\
+$\lambda_{cls}$ & 1.0 \\
+$\lambda_{rec}$ & 10.0 \\
+$\lambda_{gp}$ & 10.0 \\
+Decaimiento de LR & Lineal desde iteraci\'on 25{,}000 \\
+Resoluci\'on de imagen & $128 \times 128$ \\
+Hardware & Apple M4 Pro (backend MPS) \\
+Tiempo total & 2.82 horas \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El entrenamiento sigue el esquema WGAN con $n_{critic} = 5$: el discriminador se
+actualiza cinco veces por cada actualizaci\'on del generador. La tasa de aprendizaje
+se mantiene constante durante las primeras 25{,}000 iteraciones y luego decae
+linealmente hasta cero.
+
+% ============================================================
+\section{Resultados}
+\label{sec:resultados}
+
+\subsection{Curvas de Entrenamiento}
+
+La Figura~\ref{fig:curves} muestra la evoluci\'on de las p\'erdidas durante el
+entrenamiento. Se observa la convergencia t\'ipica de WGAN-GP, donde las p\'erdidas
+adversariales del generador y discriminador se estabilizan, y la p\'erdida de
+reconstrucci\'on decrece progresivamente.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figuras/training_curves.png}
+\caption{Curvas de entrenamiento: p\'erdidas del discriminador (adversarial,
+clasificaci\'on, penalizaci\'on de gradiente) y del generador (adversarial,
+clasificaci\'on, reconstrucci\'on) a lo largo de 50{,}000 iteraciones.}
+\label{fig:curves}
+\end{figure}
+
+\subsection{Traducci\'on Multi-Dominio}
+
+La Figura~\ref{fig:translation} presenta una grilla de traducciones donde cada fila
+corresponde a una imagen de entrada y cada columna a la activaci\'on de un atributo
+diferente. El modelo demuestra capacidad para modificar selectivamente atributos
+faciales mientras preserva la identidad del sujeto.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figuras/translation_grid.png}
+\caption{Grilla de traducci\'on multi-dominio. Primera columna: imagen original.
+Columnas siguientes: traducci\'on con cada uno de los cinco atributos activados.}
+\label{fig:translation}
+\end{figure}
+
+\subsection{Reconstrucci\'on}
+
+La Figura~\ref{fig:recon} muestra tripletas de original-traducido-reconstruido,
+evaluando la capacidad del ciclo de reconstrucci\'on para preservar la informaci\'on
+de la imagen original.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figuras/reconstructions.png}
+\caption{Tripletas de reconstrucci\'on: imagen original (izquierda), imagen traducida
+(centro) e imagen reconstruida (derecha).}
+\label{fig:recon}
+\end{figure}
+
+\subsection{M\'etrica Cuantitativa: FID}
+
+Se calcul\'o el \textit{Fr\'echet Inception Distance} (FID) \cite{heusel2017fid} entre
+im\'agenes reales y generadas, obteniendo un valor de \textbf{FID = 44.17} con
+2{,}000 muestras. Esta m\'etrica eval\'ua tanto la calidad como la diversidad de las
+im\'agenes generadas; valores m\'as bajos indican mayor similitud con la
+distribuci\'on real.
+
+\subsection{Progresi\'on del Entrenamiento}
+
+Las Figuras~\ref{fig:prog1}--\ref{fig:prog4} muestran la evoluci\'on de las muestras
+generadas en diferentes etapas del entrenamiento, evidenciando c\'omo el modelo
+aprende progresivamente a generar traducciones m\'as coherentes y realistas.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{figuras/samples_1000.png}
+    \caption{Iteraci\'on 1{,}000}
+    \label{fig:prog1}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{figuras/samples_10000.png}
+    \caption{Iteraci\'on 10{,}000}
+    \label{fig:prog2}
+\end{subfigure}
+
+\vspace{0.5cm}
+
+\begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{figuras/samples_25000.png}
+    \caption{Iteraci\'on 25{,}000}
+    \label{fig:prog3}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{figuras/samples_50000.png}
+    \caption{Iteraci\'on 50{,}000}
+    \label{fig:prog4}
+\end{subfigure}
+\caption{Progresi\'on de muestras generadas durante el entrenamiento. Se observa una
+mejora gradual en la calidad y coherencia de las traducciones de atributos faciales.}
+\label{fig:progression}
+\end{figure}
+
+% ============================================================
+\section{Demo en Tiempo Real}
+\label{sec:demo}
+
+Se desarroll\'o una aplicaci\'on de demo en tiempo real que utiliza la webcam del
+computador para aplicar traducciones de atributos faciales en vivo. El sistema
+funciona de la siguiente manera:
+
+\begin{enumerate}
+    \item \textbf{Detecci\'on facial}: Se utiliza \textbf{MediaPipe Face Detection}
+    para localizar el rostro en cada cuadro del video en tiempo real.
+    \item \textbf{Preprocesamiento}: La regi\'on del rostro detectada se recorta con
+    un margen del 30\% y se redimensiona a $128 \times 128$ p\'ixeles.
+    \item \textbf{Traducci\'on}: El recorte se pasa por el generador con el vector de
+    atributos seleccionado por el usuario.
+    \item \textbf{Composici\'on}: La imagen traducida se redimensiona al tama\~no
+    original del recorte y se reinserta en el cuadro de video.
+\end{enumerate}
+
+La interfaz permite al usuario activar o desactivar cada uno de los cinco atributos
+mediante las teclas 1--5, mostrando una vista lado a lado del video original y el
+resultado traducido. El sistema opera en tiempo real en el hardware de desarrollo
+(Apple M4 Pro).
+
+% ============================================================
+\section{Discusi\'on}
+\label{sec:discusion}
+
+\subsection{An\'alisis de Resultados}
+
+Los resultados demuestran que la implementaci\'on de StarGAN es capaz de realizar
+traducciones multi-dominio coherentes con un FID de 44.17. Las curvas de entrenamiento
+muestran convergencia estable gracias al uso de WGAN-GP, evitando el colapso de modos
+com\'un en formulaciones GAN est\'andar.
+
+La p\'erdida de reconstrucci\'on L1 con $\lambda_{rec} = 10$ cumple su objetivo de
+preservar la identidad facial, como se evidencia en las tripletas de reconstrucci\'on
+(Figura~\ref{fig:recon}). Los atributos se modifican de manera localizada, afectando
+principalmente las regiones relevantes del rostro (boca para sonrisa, ojos para
+Narrow\_Eyes, etc.).
+
+El uso de Instance Normalization en el generador es particularmente importante para
+esta tarea, ya que permite que cada imagen se procese con estad\'isticas
+independientes, a diferencia de Batch Normalization que podr\'ia mezclar informaci\'on
+de estilo entre im\'agenes del lote.
+
+\subsection{Limitaciones}
+
+\begin{itemize}
+    \item \textbf{Resoluci\'on}: El modelo opera a $128 \times 128$ p\'ixeles, lo cual
+    limita el detalle de las traducciones. Resoluciones mayores requerir\'ian
+    arquitecturas m\'as profundas y tiempos de entrenamiento significativamente mayores.
+    \item \textbf{Artefactos}: Se observan artefactos ocasionales en traducciones
+    extremas, particularmente cuando m\'ultiples atributos se modifican simult\'aneamente.
+    \item \textbf{Sesgo del dataset}: CelebA contiene predominantemente rostros de
+    celebridades occidentales j\'ovenes, lo que puede afectar la generalizaci\'on a
+    otras demograf\'ias.
+    \item \textbf{Atributos correlacionados}: Algunos atributos (como Smiling y
+    High\_Cheekbones) est\'an correlacionados en el dataset, lo que dificulta su
+    modificaci\'on independiente.
+\end{itemize}
+
+\subsection{Trabajo Futuro}
+
+Posibles extensiones de este trabajo incluyen:
+
+\begin{itemize}
+    \item Aumentar la resoluci\'on a $256 \times 256$ utilizando generadores
+    progresivos o basados en StyleGAN.
+    \item Explorar StarGAN v2 para traducciones con mayor diversidad de estilo.
+    \item Incorporar m\'etricas perceptuales (LPIPS) como componente adicional de la
+    funci\'on de p\'erdida.
+    \item Extender el sistema a video con coherencia temporal.
+\end{itemize}
+
+% ============================================================
+\section{Conclusiones}
+\label{sec:conclusiones}
+
+En este proyecto se implement\'o exitosamente StarGAN para la traducci\'on
+multi-dominio de atributos faciales. Las principales contribuciones y hallazgos son:
+
+\begin{enumerate}
+    \item Se implement\'o desde cero una arquitectura StarGAN completa en PyTorch,
+    incluyendo generador encoder-residual-decoder (8.4M par\'ametros) y discriminador
+    PatchGAN con clasificador auxiliar (11.2M par\'ametros).
+
+    \item El modelo fue entrenado durante 50{,}000 iteraciones en un Apple M4 Pro
+    (backend MPS) con un tiempo de entrenamiento de solo 2.82 horas, demostrando la
+    viabilidad de entrenar GANs en hardware de consumo moderno.
+
+    \item Se obtuvo un FID de 44.17, indicando que las im\'agenes generadas mantienen
+    una calidad razonable respecto a la distribuci\'on real de CelebA.
+
+    \item La combinaci\'on de p\'erdidas WGAN-GP, clasificaci\'on y reconstrucci\'on
+    L1 proporciona un entrenamiento estable y traducciones que preservan la identidad
+    del sujeto.
+
+    \item Se desarroll\'o una demo en tiempo real con webcam que permite la traducci\'on
+    interactiva de atributos faciales, demostrando la aplicabilidad pr\'actica del
+    modelo.
+\end{enumerate}
+
+Este trabajo demuestra que StarGAN sigue siendo una arquitectura efectiva y eficiente
+para la traducci\'on multi-dominio de im\'agenes faciales, con aplicaciones potenciales
+en entretenimiento, realidad aumentada y an\'alisis de expresiones faciales.
+
+% ============================================================
+\printbibliography[title={Referencias}]
+
+\end{document}

@@ -1,0 +1,11 @@
+torch>=2.0
+torchvision>=0.15
+tqdm
+gdown
+matplotlib
+numpy
+Pillow
+scikit-learn
+scipy
+mediapipe
+opencv-python

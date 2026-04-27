@@ -1,0 +1,53 @@
+# Data
+data/celeba/
+
+# Checkpoints
+checkpoints/
+
+# Results (large sample files)
+results/samples/
+results/evaluation/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+*.log
+
+# LaTeX auxiliary files
+informe/*.aux
+informe/*.bbl
+informe/*.bcf
+informe/*.blg
+informe/*.fdb_latexmk
+informe/*.fls
+informe/*.lof
+informe/*.lot
+informe/*.out
+informe/*.run.xml
+informe/*.toc
+informe/*.synctex.gz
+informe/*.log
+
+# Presentation build script
+presentacion/build_presentation.py
