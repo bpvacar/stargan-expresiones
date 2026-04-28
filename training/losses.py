@@ -4,12 +4,16 @@ import torch.nn.functional as F
 
 
 def gradient_penalty(discriminator, real, fake, device):
-    """Compute WGAN gradient penalty."""
+    """Compute WGAN gradient penalty (always in float32 for numerical stability)."""
     batch_size = real.size(0)
     alpha = torch.rand(batch_size, 1, 1, 1, device=device)
-    interpolated = (alpha * real + (1 - alpha) * fake).requires_grad_(True)
+    # GP must run in float32 even under AMP
+    real_f32 = real.float()
+    fake_f32 = fake.float()
+    interpolated = (alpha * real_f32 + (1 - alpha) * fake_f32).requires_grad_(True)
 
-    out_src, _ = discriminator(interpolated)
+    with torch.amp.autocast("cuda", enabled=False):
+        out_src, _ = discriminator(interpolated)
 
     grad = torch.autograd.grad(
         outputs=out_src,
@@ -39,7 +43,7 @@ def d_loss_fn(discriminator, real, fake, real_labels, lambda_cls, lambda_gp, dev
     # Classification on real images
     d_cls = F.binary_cross_entropy_with_logits(out_cls_real, real_labels)
 
-    # Gradient penalty
+    # Gradient penalty (runs in float32 internally)
     d_gp = gradient_penalty(discriminator, real, fake.detach(), device)
 
     d_loss = d_adv + lambda_cls * d_cls + lambda_gp * d_gp

@@ -29,9 +29,14 @@ class WebcamDemo:
         ).to(self.device)
 
         ckpt = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
-        self.G.load_state_dict(ckpt["G"])
+        if "G_ema" in ckpt:
+            self.G.load_state_dict(ckpt["G_ema"])
+            print("Loaded EMA generator weights.")
+        else:
+            self.G.load_state_dict(ckpt["G"])
+            print("No EMA weights found, loaded standard generator weights.")
         self.G.eval()
-        print(f"Loaded checkpoint: {checkpoint_path}")
+        print(f"Checkpoint: {checkpoint_path}")
 
         # MediaPipe face detection
         self.mp_face = mp.solutions.face_detection

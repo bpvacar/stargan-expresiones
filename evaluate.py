@@ -19,7 +19,12 @@ def load_generator(checkpoint_path, device):
     ).to(device)
 
     ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
-    G.load_state_dict(ckpt["G"])
+    if "G_ema" in ckpt:
+        G.load_state_dict(ckpt["G_ema"])
+        print("Loaded EMA generator weights.")
+    else:
+        G.load_state_dict(ckpt["G"])
+        print("No EMA weights found, loaded standard generator weights.")
     G.eval()
     return G, ckpt.get("history")
 

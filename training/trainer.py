@@ -1,8 +1,10 @@
-"""StarGAN training loop."""
+"""StarGAN training loop with AMP (Automatic Mixed Precision)."""
+import copy
 import os
 import time
 import torch
 import torch.nn as nn
+import torch.backends.cudnn as cudnn
 from tqdm import tqdm
 from torchvision.utils import save_image
 
@@ -17,6 +19,17 @@ class Trainer:
         self.device = config.get_device()
         print(f"Using device: {self.device}")
 
+        # Enable cudnn benchmark for fixed input sizes
+        if self.device.type == "cuda":
+            cudnn.benchmark = True
+            print("cuDNN benchmark enabled")
+
+        # AMP: only on CUDA
+        self.use_amp = self.device.type == "cuda"
+        self.scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
+        if self.use_amp:
+            print("AMP (mixed precision) enabled")
+
         # Build models
         self.G = Generator(
             conv_dim=config.G_CONV_DIM,
@@ -28,6 +41,11 @@ class Trainer:
             conv_dim=config.D_CONV_DIM,
             c_dim=config.NUM_DOMAINS,
         ).to(self.device)
+
+        # EMA generator
+        self.G_ema = copy.deepcopy(self.G)
+        self.G_ema.eval()
+        self.ema_decay = 0.999
 
         # Optimizers
         self.g_optimizer = torch.optim.Adam(
@@ -67,6 +85,12 @@ class Trainer:
         d_params = sum(p.numel() for p in self.D.parameters())
         print(f"Generator params:     {g_params:,}")
         print(f"Discriminator params: {d_params:,}")
+        print(f"EMA enabled:          decay={self.ema_decay}")
+
+    def _update_ema(self):
+        """Update exponential moving average of generator weights."""
+        for p_ema, p in zip(self.G_ema.parameters(), self.G.parameters()):
+            p_ema.data.mul_(self.ema_decay).add_(p.data, alpha=1 - self.ema_decay)
 
     def _get_batch(self):
         """Get next batch, cycling the dataloader."""
@@ -75,7 +99,7 @@ class Trainer:
         except StopIteration:
             self.data_iter = iter(self.loader)
             imgs, labels = next(self.data_iter)
-        return imgs.to(self.device), labels.to(self.device)
+        return imgs.to(self.device, non_blocking=True), labels.to(self.device, non_blocking=True)
 
     def _generate_target_labels(self, orig_labels):
         """Randomly flip each attribute with 50% probability."""
@@ -103,6 +127,7 @@ class Trainer:
         torch.save({
             "iteration": iteration,
             "G": self.G.state_dict(),
+            "G_ema": self.G_ema.state_dict(),
             "D": self.D.state_dict(),
             "g_optimizer": self.g_optimizer.state_dict(),
             "d_optimizer": self.d_optimizer.state_dict(),
@@ -118,15 +143,19 @@ class Trainer:
         self.D.load_state_dict(ckpt["D"])
         self.g_optimizer.load_state_dict(ckpt["g_optimizer"])
         self.d_optimizer.load_state_dict(ckpt["d_optimizer"])
+        if "G_ema" in ckpt:
+            self.G_ema.load_state_dict(ckpt["G_ema"])
+        else:
+            self.G_ema = copy.deepcopy(self.G)
+            self.G_ema.eval()
         if "history" in ckpt:
             self.history = ckpt["history"]
         print(f"Loaded checkpoint: {path}")
 
     @torch.no_grad()
     def _save_samples(self, iteration):
-        """Generate and save sample translation grid."""
+        """Generate and save sample translation grid using EMA generator."""
         os.makedirs(config.SAMPLE_DIR, exist_ok=True)
-        self.G.eval()
 
         imgs = self.fixed_imgs
         result = [imgs]  # first column: original
@@ -135,7 +164,7 @@ class Trainer:
         for i in range(config.NUM_DOMAINS):
             target = self.fixed_labels.clone()
             target[:, i] = 1.0 - target[:, i]  # flip attribute i
-            translated = self.G(imgs, target)
+            translated = self.G_ema(imgs, target)
             result.append(translated)
 
         # Concatenate: (num_attrs+1) * batch_size images
@@ -148,14 +177,14 @@ class Trainer:
             value_range=(-1, 1),
             padding=2,
         )
-        self.G.train()
 
     def train(self):
         """Main training loop."""
         print(f"\nStarting training from iteration {self.start_iter}...")
         print(f"Total iterations: {config.NUM_ITERS}")
         print(f"Batch size: {config.BATCH_SIZE}, n_critic: {config.N_CRITIC}")
-        print(f"LR decay starts at iteration {config.NUM_ITERS_DECAY}\n")
+        print(f"LR decay starts at iteration {config.NUM_ITERS_DECAY}")
+        print(f"Mixed precision: {self.use_amp}\n")
 
         self.G.train()
         self.D.train()
@@ -167,16 +196,20 @@ class Trainer:
             real_imgs, real_labels = self._get_batch()
             target_labels = self._generate_target_labels(real_labels)
 
-            fake_imgs = self.G(real_imgs, target_labels)
+            with torch.amp.autocast("cuda", enabled=self.use_amp):
+                fake_imgs = self.G(real_imgs, target_labels)
 
-            d_losses = d_loss_fn(
-                self.D, real_imgs, fake_imgs,
-                real_labels, config.LAMBDA_CLS, config.LAMBDA_GP, self.device,
-            )
+            # D loss: GP runs in float32 internally, rest under AMP
+            with torch.amp.autocast("cuda", enabled=self.use_amp):
+                d_losses = d_loss_fn(
+                    self.D, real_imgs, fake_imgs,
+                    real_labels, config.LAMBDA_CLS, config.LAMBDA_GP, self.device,
+                )
 
-            self.d_optimizer.zero_grad()
-            d_losses["d_loss"].backward()
-            self.d_optimizer.step()
+            self.d_optimizer.zero_grad(set_to_none=True)
+            self.scaler.scale(d_losses["d_loss"]).backward()
+            self.scaler.step(self.d_optimizer)
+            self.scaler.update()
 
             # Record D losses
             for k in ["d_adv", "d_cls", "d_gp"]:
@@ -186,18 +219,25 @@ class Trainer:
             # ---- Train Generator every n_critic steps ----
             if (i + 1) % config.N_CRITIC == 0:
                 target_labels = self._generate_target_labels(real_labels)
-                fake_imgs = self.G(real_imgs, target_labels)
-                reconstructed = self.G(fake_imgs, real_labels)
 
-                g_losses = g_loss_fn(
-                    self.D, fake_imgs, target_labels,
-                    real_imgs, reconstructed,
-                    config.LAMBDA_CLS, config.LAMBDA_REC,
-                )
+                with torch.amp.autocast("cuda", enabled=self.use_amp):
+                    fake_imgs = self.G(real_imgs, target_labels)
+                    reconstructed = self.G(fake_imgs, real_labels)
+                    g_losses = g_loss_fn(
+                        self.D, fake_imgs, target_labels,
+                        real_imgs, reconstructed,
+                        config.LAMBDA_CLS, config.LAMBDA_REC,
+                    )
 
-                self.g_optimizer.zero_grad()
-                g_losses["g_loss"].backward()
-                self.g_optimizer.step()
+                self.g_optimizer.zero_grad(set_to_none=True)
+                self.scaler.scale(g_losses["g_loss"]).backward()
+                self.scaler.unscale_(self.g_optimizer)
+                torch.nn.utils.clip_grad_norm_(self.G.parameters(), max_norm=1.0)
+                self.scaler.step(self.g_optimizer)
+                self.scaler.update()
+
+                # Update EMA generator
+                self._update_ema()
 
                 # Record G losses
                 for k in ["g_adv", "g_cls", "g_rec"]:
