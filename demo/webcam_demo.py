@@ -1,24 +1,42 @@
 """Real-time webcam demo for StarGAN facial expression translation."""
 import argparse
 import time
-import cv2
-import numpy as np
+import os
+import sys
+import urllib.request
+
+# torch must be imported before cv2 on macOS to avoid segfault
 import torch
+import numpy as np
 from PIL import Image
+import cv2
 import mediapipe as mp
 
-import sys
-import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
 from models import Generator
 from data.transforms import get_inference_transform
 
+# Path to store the face detection model
+MODEL_DIR = os.path.dirname(os.path.abspath(__file__))
+MODEL_PATH = os.path.join(MODEL_DIR, "blaze_face_short_range.tflite")
+MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite"
+
+
+def ensure_model():
+    """Download the face detection model if not present."""
+    if not os.path.exists(MODEL_PATH):
+        print("Downloading face detection model...")
+        urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+        print(f"Saved to {MODEL_PATH}")
+
 
 class WebcamDemo:
     def __init__(self, checkpoint_path):
-        self.device = config.get_device()
+        # Use CPU for inference to avoid Metal/MPS conflicts with MediaPipe
+        self.device = torch.device("cpu")
+        print(f"Using device: {self.device} (CPU forced to avoid Metal conflicts)")
         self.transform = get_inference_transform()
 
         # Load generator
@@ -38,11 +56,17 @@ class WebcamDemo:
         self.G.eval()
         print(f"Checkpoint: {checkpoint_path}")
 
-        # MediaPipe face detection
-        self.mp_face = mp.solutions.face_detection
-        self.face_detector = self.mp_face.FaceDetection(
-            model_selection=0, min_detection_confidence=0.5
+        # MediaPipe face detection - force CPU delegate to avoid Metal conflict
+        ensure_model()
+        base_options = mp.tasks.BaseOptions(
+            model_asset_path=MODEL_PATH,
+            delegate=mp.tasks.BaseOptions.Delegate.CPU,
         )
+        options = mp.tasks.vision.FaceDetectorOptions(
+            base_options=base_options,
+            min_detection_confidence=0.5,
+        )
+        self.face_detector = mp.tasks.vision.FaceDetector.create_from_options(options)
 
         # Attribute state (all off initially)
         self.attrs = [0.0] * config.NUM_DOMAINS
@@ -51,19 +75,20 @@ class WebcamDemo:
     def detect_face(self, frame):
         """Detect face and return bounding box (x, y, w, h) or None."""
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        results = self.face_detector.process(rgb)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        results = self.face_detector.detect(mp_image)
 
         if not results.detections:
             return None
 
         det = results.detections[0]
-        bbox = det.location_data.relative_bounding_box
+        bbox = det.bounding_box
         h, w = frame.shape[:2]
 
-        x = int(bbox.xmin * w)
-        y = int(bbox.ymin * h)
-        bw = int(bbox.width * w)
-        bh = int(bbox.height * h)
+        x = bbox.origin_x
+        y = bbox.origin_y
+        bw = bbox.width
+        bh = bbox.height
 
         # Add margin
         margin = int(0.3 * max(bw, bh))
@@ -93,7 +118,6 @@ class WebcamDemo:
 
     def draw_ui(self, frame):
         """Draw attribute controls overlay."""
-        h, w = frame.shape[:2]
         y_start = 30
 
         cv2.putText(frame, "StarGAN Demo - Keys 1-5 toggle attrs, Q quit, S screenshot",
@@ -108,9 +132,18 @@ class WebcamDemo:
 
     def run(self):
         """Main webcam loop."""
+        # Create window first on macOS
+        cv2.namedWindow("StarGAN Webcam Demo", cv2.WINDOW_NORMAL)
+
         cap = cv2.VideoCapture(0)
         if not cap.isOpened():
             print("Error: Cannot open webcam")
+            return
+
+        # Read one frame to initialize
+        ret, frame = cap.read()
+        if not ret:
+            print("Error: Cannot read from webcam")
             return
 
         print("\nWebcam demo started!")
@@ -130,7 +163,6 @@ class WebcamDemo:
             display = frame.copy()
             face_bbox = self.detect_face(frame)
 
-            translated_face = None
             if face_bbox is not None:
                 x, y, bw, bh = face_bbox
                 face_crop = frame[y:y+bh, x:x+bw]
@@ -153,7 +185,6 @@ class WebcamDemo:
                                 (x, y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
             # Side-by-side view
-            h, w = frame.shape[:2]
             combined = np.hstack([frame, display])
 
             self.draw_ui(combined)

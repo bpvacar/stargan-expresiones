@@ -18,14 +18,14 @@ class Discriminator(nn.Module):
         # Shared backbone: 5 strided conv layers
         # 128->64->32->16->8->4
         layers = [
-            nn.utils.spectral_norm(nn.Conv2d(3, conv_dim, 4, stride=2, padding=1)),
-            nn.LeakyReLU(0.2),
+            nn.Conv2d(3, conv_dim, 4, stride=2, padding=1),
+            nn.LeakyReLU(0.01),
         ]
         curr_dim = conv_dim
         for _ in range(4):
             layers += [
-                nn.utils.spectral_norm(nn.Conv2d(curr_dim, curr_dim * 2, 4, stride=2, padding=1)),
-                nn.LeakyReLU(0.2),
+                nn.Conv2d(curr_dim, curr_dim * 2, 4, stride=2, padding=1),
+                nn.LeakyReLU(0.01),
             ]
             curr_dim *= 2
         # curr_dim = 1024, spatial = 4x4
@@ -33,16 +33,12 @@ class Discriminator(nn.Module):
         self.backbone = nn.Sequential(*layers)
 
         # Source head (PatchGAN): (B, 1024, 4, 4) -> (B, 1, 4, 4)
-        self.src_head = nn.utils.spectral_norm(
-            nn.Conv2d(curr_dim, 1, 3, stride=1, padding=1, bias=False)
-        )
+        self.src_head = nn.Conv2d(curr_dim, 1, 3, stride=1, padding=1, bias=False)
 
         # Domain head: (B, 1024, 4, 4) -> (B, c_dim)
         # Use a kernel that matches the spatial size
         kernel_size = image_size // (2 ** 5)  # 128 // 32 = 4
-        self.cls_head = nn.utils.spectral_norm(
-            nn.Conv2d(curr_dim, c_dim, kernel_size, bias=False)
-        )
+        self.cls_head = nn.Conv2d(curr_dim, c_dim, kernel_size, bias=False)
 
     def forward(self, x):
         """

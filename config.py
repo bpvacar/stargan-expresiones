@@ -35,7 +35,7 @@ BETA2 = 0.999
 LAMBDA_CLS = 1.0
 LAMBDA_REC = 10.0
 LAMBDA_GP = 10.0
-NUM_WORKERS = 0  # MPS requirement
+NUM_WORKERS = 2
 
 # --- Logging ---
 LOG_INTERVAL = 100

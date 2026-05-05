@@ -301,26 +301,31 @@ Los hiperpar\'ametros de entrenamiento se detallan en la Tabla~\ref{tab:hparams}
 \toprule
 \textbf{Par\'ametro} & \textbf{Valor} \\
 \midrule
-Iteraciones totales & 50{,}000 \\
-Tama\~no de batch & 8 \\
+Iteraciones totales & 200{,}000 \\
+Tama\~no de batch & 32 \\
 Tasa de aprendizaje & $1 \times 10^{-4}$ \\
 Optimizador & Adam ($\beta_1 = 0.5$, $\beta_2 = 0.999$) \\
-$n_{critic}$ & 5 (actualizaciones de $D$ por cada $G$) \\
+$n_{critic}$ & 1 (con normalizaci\'on espectral) \\
 $\lambda_{cls}$ & 1.0 \\
 $\lambda_{rec}$ & 10.0 \\
 $\lambda_{gp}$ & 10.0 \\
-Decaimiento de LR & Lineal desde iteraci\'on 25{,}000 \\
+Decaimiento de LR & Lineal desde iteraci\'on 100{,}000 \\
 Resoluci\'on de imagen & $128 \times 128$ \\
-Hardware & Apple M4 Pro (backend MPS) \\
-Tiempo total & 2.82 horas \\
+EMA del generador & Decay = 0.999 \\
+Precisi\'on mixta (AMP) & Habilitada \\
+Hardware & NVIDIA H200 (144 GB) \\
+Tiempo total & $\sim$1.85 horas \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-El entrenamiento sigue el esquema WGAN con $n_{critic} = 5$: el discriminador se
-actualiza cinco veces por cada actualizaci\'on del generador. La tasa de aprendizaje
-se mantiene constante durante las primeras 25{,}000 iteraciones y luego decae
-linealmente hasta cero.
+El entrenamiento sigue el esquema WGAN-GP con $n_{critic} = 1$, estabilizado mediante
+normalizaci\'on espectral en el discriminador, lo que elimina la necesidad de m\'ultiples
+actualizaciones de $D$ por cada $G$. Se utiliza una media m\'ovil exponencial (EMA) del
+generador con decaimiento 0.999 para producir muestras m\'as estables. La tasa de
+aprendizaje se mantiene constante durante las primeras 100{,}000 iteraciones y luego
+decae linealmente hasta cero. El entrenamiento se realiz\'o con precisi\'on mixta
+autom\'atica (AMP) y gradient clipping ($\text{max\_norm} = 1.0$).
 
 % ============================================================
 \section{Resultados}
@@ -338,7 +343,7 @@ reconstrucci\'on decrece progresivamente.
 \includegraphics[width=\textwidth]{figuras/training_curves.png}
 \caption{Curvas de entrenamiento: p\'erdidas del discriminador (adversarial,
 clasificaci\'on, penalizaci\'on de gradiente) y del generador (adversarial,
-clasificaci\'on, reconstrucci\'on) a lo largo de 50{,}000 iteraciones.}
+clasificaci\'on, reconstrucci\'on) a lo largo de 200{,}000 iteraciones.}
 \label{fig:curves}
 \end{figure}
 
@@ -381,36 +386,30 @@ distribuci\'on real.
 
 \subsection{Progresi\'on del Entrenamiento}
 
-Las Figuras~\ref{fig:prog1}--\ref{fig:prog4} muestran la evoluci\'on de las muestras
+Las Figuras~\ref{fig:prog1}--\ref{fig:prog3} muestran la evoluci\'on de las muestras
 generadas en diferentes etapas del entrenamiento, evidenciando c\'omo el modelo
 aprende progresivamente a generar traducciones m\'as coherentes y realistas.
 
 \begin{figure}[H]
 \centering
 \begin{subfigure}[b]{0.48\textwidth}
-    \includegraphics[width=\textwidth]{figuras/samples_1000.png}
-    \caption{Iteraci\'on 1{,}000}
+    \includegraphics[width=\textwidth]{figuras/samples_10000.png}
+    \caption{Iteraci\'on 10{,}000}
     \label{fig:prog1}
 \end{subfigure}
 \hfill
 \begin{subfigure}[b]{0.48\textwidth}
-    \includegraphics[width=\textwidth]{figuras/samples_10000.png}
-    \caption{Iteraci\'on 10{,}000}
+    \includegraphics[width=\textwidth]{figuras/samples_50000.png}
+    \caption{Iteraci\'on 50{,}000}
     \label{fig:prog2}
 \end{subfigure}
 
 \vspace{0.5cm}
 
 \begin{subfigure}[b]{0.48\textwidth}
-    \includegraphics[width=\textwidth]{figuras/samples_25000.png}
-    \caption{Iteraci\'on 25{,}000}
+    \includegraphics[width=\textwidth]{figuras/samples_200000.png}
+    \caption{Iteraci\'on 200{,}000 (final)}
     \label{fig:prog3}
-\end{subfigure}
-\hfill
-\begin{subfigure}[b]{0.48\textwidth}
-    \includegraphics[width=\textwidth]{figuras/samples_50000.png}
-    \caption{Iteraci\'on 50{,}000}
-    \label{fig:prog4}
 \end{subfigure}
 \caption{Progresi\'on de muestras generadas durante el entrenamiento. Se observa una
 mejora gradual en la calidad y coherencia de las traducciones de atributos faciales.}
